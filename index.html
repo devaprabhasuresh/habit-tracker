@@ -604,44 +604,6 @@
     window.storage.set(STORE_KEY, JSON.stringify(state), false).catch(function(e){
       console.error("Save failed", e);
     });
-    syncToSheet();
-  }
-
-  function setSyncStatus(kind, text){
-    var el = document.getElementById("syncStatus");
-    if(!el) return;
-    el.className = kind;
-    el.textContent = text;
-  }
-
-  var syncTimer = null;
-  function syncToSheet(){
-    if(!SHEET_URL) return;
-    // debounce rapid clicks so we don't spam the endpoint
-    if(syncTimer) clearTimeout(syncTimer);
-    setSyncStatus("syncing", "Syncing…");
-    syncTimer = setTimeout(function(){
-      var mk = monthKey(view.year, view.month);
-      var payload = {
-        monthLabel: MONTH_NAMES[view.month] + " " + view.year,
-        days: daysInMonth(view.year, view.month),
-        habits: state.habits.map(function(h){ return { id: h.id, name: h.name }; }),
-        checks: state.checks[mk] || {}
-      };
-      fetch(SHEET_URL, {
-        method: "POST",
-        mode: "no-cors",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload)
-      }).then(function(){
-        // no-cors gives an opaque response, so we can't confirm success from
-        // the response itself — treat completed fetch as a good sign
-        setSyncStatus("synced", "Synced to Sheet");
-      }).catch(function(err){
-        console.error("Sheet sync failed", err);
-        setSyncStatus("error", "Sync failed");
-      });
-    }, 500);
   }
 
   function load(){
