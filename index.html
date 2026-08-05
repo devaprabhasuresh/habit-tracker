@@ -597,43 +597,65 @@
 
   // ---------- storage shim ----------
   // window.storage is only injected inside the Claude.ai artifact iframe.
-  // If this page is opened standalone (double-clicked, hosted elsewhere,
-  // embedded outside Claude.ai), window.storage is undefined and every
-  // call below would throw. This shim falls back to localStorage (or an
-  // in-memory object if even that isn't available) so the app never
-  // crashes regardless of where it's running.
-  var storage = (function(){
-    if(window.storage && typeof window.storage.get === "function"){
-      return window.storage;
-    }
-    console.warn("window.storage not found — falling back to localStorage for persistence.");
-    var mem = {};
-    var hasLS = (function(){
-      try{
-        var k = "__fieldbook_test__";
-        localStorage.setItem(k, "1");
-        localStorage.removeItem(k);
-        return true;
-      }catch(e){ return false; }
-    })();
+  // Elsewhere (a saved local file, a different host, an embed) it can be
+  // missing entirely, OR present but unsafe to even probe synchronously
+  // (some bridges throw just from touching a property before they're
+  // ready). So `storage` below is a plain object that always exists —
+  // every call goes through a try/catch and only reaches into
+  // window.storage at the moment of the call, never at setup time. If
+  // that ever throws or is absent, it falls back to localStorage, and
+  // if even that is unavailable, to an in-memory object. This means the
+  // `storage` variable itself can never end up undefined.
+  var mem = {};
+  var hasLS = (function(){
+    try{
+      var k = "__fieldbook_test__";
+      localStorage.setItem(k, "1");
+      localStorage.removeItem(k);
+      return true;
+    }catch(e){ return false; }
+  })();
 
-    function ls_get(key){
-      if(!hasLS){
-        return Promise.resolve(mem.hasOwnProperty(key) ? { key: key, value: mem[key] } : null);
-      }
-      var v = localStorage.getItem(key);
-      return Promise.resolve(v === null ? null : { key: key, value: v });
+  function fallbackGet(key){
+    if(!hasLS){
+      return Promise.resolve(mem.hasOwnProperty(key) ? { key: key, value: mem[key] } : null);
     }
-    function ls_set(key, value){
-      if(!hasLS){
-        mem[key] = value;
-        return Promise.resolve({ key: key, value: value });
-      }
-      localStorage.setItem(key, value);
+    var v = localStorage.getItem(key);
+    return Promise.resolve(v === null ? null : { key: key, value: v });
+  }
+  function fallbackSet(key, value){
+    if(!hasLS){
+      mem[key] = value;
       return Promise.resolve({ key: key, value: value });
     }
-    return { get: ls_get, set: ls_set };
-  })();
+    localStorage.setItem(key, value);
+    return Promise.resolve({ key: key, value: value });
+  }
+
+  var warnedGet = false, warnedSet = false;
+
+  var storage = {
+    get: function(key, shared){
+      try{
+        if(window.storage && typeof window.storage.get === "function"){
+          return Promise.resolve(window.storage.get(key, shared));
+        }
+      }catch(e){
+        if(!warnedGet){ console.warn("window.storage.get unavailable, falling back to localStorage.", e); warnedGet = true; }
+      }
+      return fallbackGet(key);
+    },
+    set: function(key, value, shared){
+      try{
+        if(window.storage && typeof window.storage.set === "function"){
+          return Promise.resolve(window.storage.set(key, value, shared));
+        }
+      }catch(e){
+        if(!warnedSet){ console.warn("window.storage.set unavailable, falling back to localStorage.", e); warnedSet = true; }
+      }
+      return fallbackSet(key, value);
+    }
+  };
 
   function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
   function monthKey(y,m){ return y + "-" + m; }
