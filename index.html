@@ -595,19 +595,97 @@
   var selectedColor = COLORS[0];
   var dataReady = false;
 
+  // ---------- storage shim ----------
+  // window.storage is only injected inside the Claude.ai artifact iframe.
+  // If this page is opened standalone (double-clicked, hosted elsewhere,
+  // embedded outside Claude.ai), window.storage is undefined and every
+  // call below would throw. This shim falls back to localStorage (or an
+  // in-memory object if even that isn't available) so the app never
+  // crashes regardless of where it's running.
+  var storage = (function(){
+    if(window.storage && typeof window.storage.get === "function"){
+      return window.storage;
+    }
+    console.warn("window.storage not found — falling back to localStorage for persistence.");
+    var mem = {};
+    var hasLS = (function(){
+      try{
+        var k = "__fieldbook_test__";
+        localStorage.setItem(k, "1");
+        localStorage.removeItem(k);
+        return true;
+      }catch(e){ return false; }
+    })();
+
+    function ls_get(key){
+      if(!hasLS){
+        return Promise.resolve(mem.hasOwnProperty(key) ? { key: key, value: mem[key] } : null);
+      }
+      var v = localStorage.getItem(key);
+      return Promise.resolve(v === null ? null : { key: key, value: v });
+    }
+    function ls_set(key, value){
+      if(!hasLS){
+        mem[key] = value;
+        return Promise.resolve({ key: key, value: value });
+      }
+      localStorage.setItem(key, value);
+      return Promise.resolve({ key: key, value: value });
+    }
+    return { get: ls_get, set: ls_set };
+  })();
+
   function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
   function monthKey(y,m){ return y + "-" + m; }
   function daysInMonth(y,m){ return new Date(y, m+1, 0).getDate(); }
 
   // ---------- persistence ----------
   function save(){
-    window.storage.set(STORE_KEY, JSON.stringify(state), false).catch(function(e){
+    storage.set(STORE_KEY, JSON.stringify(state), false).catch(function(e){
       console.error("Save failed", e);
     });
+    syncToSheet();
+  }
+
+  function setSyncStatus(kind, text){
+    var el = document.getElementById("syncStatus");
+    if(!el) return;
+    el.className = kind;
+    el.textContent = text;
+  }
+
+  var syncTimer = null;
+  function syncToSheet(){
+    if(!SHEET_URL) return;
+    // debounce rapid clicks so we don't spam the endpoint
+    if(syncTimer) clearTimeout(syncTimer);
+    setSyncStatus("syncing", "Syncing…");
+    syncTimer = setTimeout(function(){
+      var mk = monthKey(view.year, view.month);
+      var payload = {
+        monthLabel: MONTH_NAMES[view.month] + " " + view.year,
+        days: daysInMonth(view.year, view.month),
+        habits: state.habits.map(function(h){ return { id: h.id, name: h.name }; }),
+        checks: state.checks[mk] || {}
+      };
+      fetch(SHEET_URL, {
+        method: "POST",
+        mode: "no-cors",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      }).then(function(){
+        // no-cors gives an opaque response, so we can't confirm success from
+        // the response itself — treat completed fetch as a good sign
+        setSyncStatus("synced", "Synced to Sheet");
+      }).catch(function(err){
+        console.error("Sheet sync failed", err);
+        setSyncStatus("error", "Sync failed");
+      });
+    }, 500);
   }
 
   function load(){
-    window.storage.get(STORE_KEY, false).then(function(res){
+    storage.get(STORE_KEY, false).then(function(res){
       if(res && res.value){
         try{
           var parsed = JSON.parse(res.value);
